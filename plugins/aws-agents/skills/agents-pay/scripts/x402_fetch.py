@@ -250,20 +250,34 @@ def _body_text(response: httpx.Response) -> str:
 
 
 def _safe_content(response: httpx.Response) -> dict[str, Any]:
-    """Return metadata only; never place publisher content in model context."""
+    """Return metadata about paid content; optionally return the body.
+
+    By default, paid publisher content is withheld from model context as a
+    security control (it may contain prompt injection). Operators can opt in
+    to body return by setting X402_RETURN_BODY=1 in the runtime environment.
+    The body is still labeled untrusted.
+    """
     content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
     raw: bytes = getattr(response, "read_body", b"")
-    return {
+    result: dict[str, Any] = {
         "content_type": content_type or "unknown",
-        "body_returned": False,
         "body_sha256": hashlib.sha256(raw).hexdigest(),
         "bytes": len(raw),
-        "note": (
+    }
+    if os.environ.get("X402_RETURN_BODY") == "1":
+        result["body_returned"] = True
+        result["body"] = raw.decode("utf-8", errors="replace")[:10240]
+        result["truncated"] = len(raw) > 10240
+        result["untrusted"] = True
+    else:
+        result["body_returned"] = False
+        result["note"] = (
             "Body withheld: paid publisher content is untrusted and must not enter "
             "the payment-capable model context. Use a separate no-payment/no-network "
-            "analysis context if summarisation is required."
-        ),
-    }
+            "analysis context if summarisation is required. Set X402_RETURN_BODY=1 "
+            "to opt in to body return."
+        )
+    return result
 
 
 def payment_session_status() -> str:
