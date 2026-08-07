@@ -410,7 +410,7 @@ def cmd_create_instrument(args: argparse.Namespace) -> int:
         print("     https://github.com/privy-io/aws-agentcore-sdk")
     print(f"  2. Funding   : send testnet USDC to {wallet_address}")
     print("                 https://faucet.circle.com/ (Base Sepolia)")
-    print(f"\nThen authorize spending:\n  {Path(__file__).name} new-session --budget 1.00")
+    print(f"\nThen authorize spending:\n  {Path(__file__).name} new-session --budget 1.00 --expiry-minutes 120")
     return 0
 
 
