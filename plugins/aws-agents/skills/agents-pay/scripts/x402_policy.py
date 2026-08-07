@@ -478,6 +478,9 @@ def _validated_resource(challenge: dict, url: str) -> dict | None:
     that resource.url matches the URL we actually requested. This prevents a
     hostile publisher from binding the signature to a different resource.
 
+    Comparison uses origin+path only: query parameters appended by the
+    publisher (e.g. tracking params) do not change which server gets paid.
+
     Returns a sanitized dict with only the `url` field, or None if the
     challenge has no resource. Raises PolicyError on mismatch.
     """
@@ -489,10 +492,12 @@ def _validated_resource(challenge: dict, url: str) -> dict | None:
     resource_url = resource.get("url")
     if not isinstance(resource_url, str):
         return None
-    # Bind: resource.url must match the requested origin + path.
-    parsed = urlparse(url)
-    expected = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-    if resource_url.rstrip("/") != expected.rstrip("/"):
+    # Bind: resource.url origin+path must match the requested origin+path.
+    requested = urlparse(url)
+    challenged = urlparse(resource_url)
+    req_base = f"{requested.scheme}://{requested.netloc}{requested.path}".rstrip("/")
+    ch_base = f"{challenged.scheme}://{challenged.netloc}{challenged.path}".rstrip("/")
+    if req_base != ch_base:
         raise _fail("Challenge resource.url does not match the requested URL.")
     # Forward only the url field — no arbitrary publisher-controlled keys.
     return {"url": resource_url}
