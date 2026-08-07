@@ -283,6 +283,7 @@ def payment_session_status() -> str:
             policy = {"_resources": {}}   # no config: fall back to the environment
         session_id = pol.resolve_resource(policy, "payment_session_id")
         manager_arn = pol.resolve_resource(policy, "payment_manager_arn")
+        user_id = pol.resolve_resource(policy, "user_id")
         if not session_id or not manager_arn:
             return json.dumps(
                 {
@@ -311,7 +312,7 @@ def payment_session_status() -> str:
             region_name=pol.resolve_resource(policy, "region") or "us-west-2",
             agent_name=AGENT_NAME,
         )
-        session = manager.get_payment_session(payment_session_id=session_id)
+        session = manager.get_payment_session(payment_session_id=session_id, user_id=user_id)
 
         # Field names vary across SDK revisions; read defensively and report only
         # what we can positively confirm rather than guessing a usable=True.
