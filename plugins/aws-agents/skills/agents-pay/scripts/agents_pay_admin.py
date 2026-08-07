@@ -512,6 +512,244 @@ def cmd_new_session(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prompt(question: str, default: str = "") -> str:
+    """Prompt with an optional default shown in brackets."""
+    suffix = f" [{default}]: " if default else ": "
+    answer = input(question + suffix).strip()
+    return answer or default
+
+
+def cmd_setup_openclaw(args: argparse.Namespace) -> int:
+    """Interactive guided setup for OpenClaw — collects inputs once and threads through."""
+    if not sys.stdin.isatty():
+        print("setup-openclaw requires an interactive terminal.", file=sys.stderr)
+        return 1
+
+    print("\n" + "=" * 60)
+    print("  AWS Agents Pay — OpenClaw Setup")
+    print("=" * 60)
+    print("\nThis wizard provisions payment resources and generates your")
+    print("OpenClaw plugin configuration. You'll need:")
+    print("  • agentcore CLI installed and deployed (agentcore deploy)")
+    print("  • bedrock-agentcore Python package (>=1.19.0)")
+    print("  • AWS credentials with the ManagementRole")
+    print()
+
+    # --- Prerequisites check ---
+    try:
+        from bedrock_agentcore.payments import PaymentManager
+    except ImportError:
+        print(
+            "[FAIL] bedrock_agentcore.payments is not installed.\n"
+            "Run: python -m pip install --upgrade 'bedrock-agentcore>=1.19.0'",
+            file=sys.stderr,
+        )
+        return 1
+
+    # --- Step 1: User identity ---
+    print("\n--- Step 1: User Identity ---")
+    print("A stable userId ties your instrument and session together.")
+    user_id = _prompt("User ID (blank to auto-generate)", "")
+    if not user_id:
+        user_id = generate_user_id()
+        print(f"  Generated: {user_id}")
+
+    # --- Step 2: Region ---
+    region = _prompt("AWS region", "us-east-1")
+
+    # --- Step 3: Network ---
+    print("\n--- Step 2: Network ---")
+    print(f"Known networks: {', '.join(KNOWN_USDC.keys())}")
+    network = _prompt("CAIP-2 network", "eip155:84532")
+    if network not in KNOWN_USDC:
+        print(f"Unknown network {network}. Known: {', '.join(KNOWN_USDC)}", file=sys.stderr)
+        return 1
+    asset = KNOWN_USDC[network]
+
+    # --- Step 4: Recipient mode ---
+    print("\n--- Step 3: Recipient Mode ---")
+    print("  1. Allowlist specific merchant addresses (recommended)")
+    print("  2. Allow any recipient (high risk — publisher chooses beneficiary)")
+    mode = _prompt("Choice", "1")
+    recipients: list[str] = []
+    allow_any = False
+    if mode == "2":
+        allow_any = True
+        print("  ⚠ allow-any-recipient enabled.")
+    else:
+        print("Enter merchant wallet addresses (one per line, blank to finish):")
+        while True:
+            addr = input("  payTo: ").strip()
+            if not addr:
+                break
+            recipients.append(addr)
+        if not recipients:
+            print("At least one recipient is required.", file=sys.stderr)
+            return 1
+
+    # --- Step 5: Per-payment cap ---
+    print("\n--- Step 4: Spend Limits ---")
+    max_usd = _prompt("Max per-payment USD", "0.05")
+
+    # --- Step 6: Origins ---
+    print("\nAllowed origins (blank to allow any public HTTPS site):")
+    origins: list[str] = []
+    while True:
+        origin = input("  origin: ").strip()
+        if not origin:
+            break
+        origins.append(origin)
+
+    # --- Write config ---
+    config_path = admin_config_path(args.path)
+    config: dict = {"resources": {}, "policy": {}}
+    config["resources"]["user_id"] = user_id
+    config["resources"]["region"] = region
+    config["policy"] = {
+        "max_per_payment_usd": max_usd,
+        "allowed_networks": [network],
+        "allowed_assets": {network: [asset]},
+        "allowed_schemes": ["exact"],
+    }
+    if allow_any:
+        config["policy"]["allow_any_recipient"] = True
+    else:
+        config["policy"]["allowed_recipients"] = recipients
+    if origins:
+        config["policy"]["allowed_origins"] = origins
+
+    # Discover manager ARN
+    discovered = discover_deployed()
+    manager_arn = discovered["manager_arn"]
+    connector_id = discovered["connector_id"]
+    if not manager_arn:
+        print("\nCould not auto-discover payment manager ARN from deployed-state.json.")
+        manager_arn = _prompt("Payment Manager ARN", "")
+        if not manager_arn:
+            print("Manager ARN is required.", file=sys.stderr)
+            return 1
+    else:
+        print(f"\n  Discovered manager ARN: {manager_arn}")
+    config["resources"]["payment_manager_arn"] = manager_arn
+
+    if not connector_id:
+        connector_id = _prompt("Payment Connector ID", "")
+        if not connector_id:
+            print("Connector ID is required.", file=sys.stderr)
+            return 1
+    else:
+        print(f"  Discovered connector ID: {connector_id}")
+
+    save_config(config_path, config)
+    print(f"\n  ✓ Config written to {config_path}")
+
+    # --- Create instrument ---
+    print("\n--- Step 5: Create Payment Instrument ---")
+    email = _prompt("End-user email (for wallet delegation)", "")
+    if not email:
+        print("Email is required for instrument creation.", file=sys.stderr)
+        return 1
+
+    network_family = "ETHEREUM" if "eip155" in network else "SOLANA"
+    manager = PaymentManager(
+        payment_manager_arn=manager_arn,
+        region_name=region,
+        agent_name=AGENT_NAME,
+    )
+    instrument = manager.create_payment_instrument(
+        user_id=user_id,
+        payment_connector_id=connector_id,
+        payment_instrument_type="EMBEDDED_CRYPTO_WALLET",
+        payment_instrument_details={
+            "embeddedCryptoWallet": {
+                "network": network_family,
+                "linkedAccounts": [{"email": {"emailAddress": email}}],
+            }
+        },
+    )
+    instrument_id = instrument["paymentInstrumentId"]
+    wallet = (instrument.get("paymentInstrumentDetails") or {}).get("embeddedCryptoWallet", {})
+    wallet_address = wallet.get("walletAddress")
+    redirect_url = wallet.get("redirectUrl")
+
+    update_resources(config_path, payment_instrument_id=instrument_id)
+    print(f"  ✓ Instrument created: {instrument_id}")
+    print(f"    Wallet: {wallet_address}")
+
+    # --- Delegation + funding ---
+    print("\n--- Step 6: Delegate & Fund ---")
+    if redirect_url:
+        print(f"  1. Visit: {redirect_url}")
+        print(f"     Sign in and grant access to {wallet_address}")
+    else:
+        print("  1. Approve via the Privy frontend SDK")
+    print(f"  2. Send testnet USDC to {wallet_address}")
+    print("     https://faucet.circle.com/ (Base Sepolia)")
+    print()
+    input("Press Enter when delegation and funding are complete...")
+
+    # --- Create session ---
+    print("\n--- Step 7: Create Payment Session ---")
+    budget = _prompt("Session budget USD", "5.00")
+    expiry = _prompt("Expiry minutes", "120")
+
+    print(f"\n  About to create session:")
+    print(f"    Budget:  ${budget} USD")
+    print(f"    Expiry:  {expiry} minutes")
+    print(f"    User:    {user_id}")
+    if input("  Type 'approve' to continue: ").strip() != "approve":
+        print("Aborted. No session created.")
+        return 1
+
+    session = manager.create_payment_session(
+        user_id=user_id,
+        expiry_time_in_minutes=int(expiry),
+        limits={"maxSpendAmount": {"value": budget, "currency": "USD"}},
+    )
+    session_id = session["paymentSessionId"]
+    update_resources(config_path, payment_session_id=session_id)
+    print(f"  ✓ Session created: {session_id}")
+
+    # --- Generate OpenClaw config ---
+    print("\n" + "=" * 60)
+    print("  ✅ Setup complete!")
+    print("=" * 60)
+    print("\nAdd this to your OpenClaw config (~/.openclaw/openclaw.json):")
+    print()
+    openclaw_config = {
+        "plugins": {
+            "allow": ["aws-agents-pay"],
+            "entries": {
+                "aws-agents-pay": {
+                    "enabled": True,
+                    "config": {
+                        "region": region,
+                        "paymentManagerArn": manager_arn,
+                        "paymentInstrumentId": instrument_id,
+                        "payment_session_id": session_id,
+                        "userId": user_id,
+                        "networkPreferences": [network],
+                        "allowedAssetsByNetwork": {network: [asset]},
+                        "maxPaymentAmountAtomic": str(int(float(max_usd) * 1_000_000)),
+                    },
+                },
+            },
+        }
+    }
+    # Add recipient mode
+    plugin_cfg = openclaw_config["plugins"]["entries"]["aws-agents-pay"]["config"]
+    if allow_any:
+        plugin_cfg["allowAnyRecipient"] = True
+    else:
+        plugin_cfg["allowedRecipients"] = recipients
+    if origins:
+        plugin_cfg["allowedOrigins"] = origins
+
+    print(json.dumps(openclaw_config, indent=2))
+    print("\nThen restart OpenClaw to activate the plugin.")
+    return 0
+
+
 def cmd_preflight(args: argparse.Namespace) -> int:
     """Verify runtime wiring and assert no secret-shaped values are exposed."""
     ok = True
@@ -628,6 +866,10 @@ def main() -> int:
     p = sub.add_parser("preflight", help="Verify wiring and check for exposed secrets")
     p.add_argument("--path", default=None)
     p.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("setup-openclaw", help="Interactive guided setup for OpenClaw (all steps in one flow)")
+    p.add_argument("--path", default=None, help="Config path (default ~/.agents-pay/config.json)")
+    p.set_defaults(func=cmd_setup_openclaw)
 
     args = ap.parse_args()
     return args.func(args)

@@ -27,7 +27,23 @@ first (which generates and stores one in `~/.agents-pay/config.json` for you).
 openclaw plugins install clawhub:@aws/aws-agents-pay
 ```
 
-## Configure
+## Quick Setup (Recommended)
+
+Run the interactive wizard — it handles all steps in one flow:
+
+```bash
+cd ~/.openclaw/extensions/aws-agents-pay/skills/agents-pay
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python3 scripts/agents_pay_admin.py setup-openclaw
+```
+
+The wizard walks through: user identity → network → recipients → spend limits →
+instrument creation → delegation/funding → session approval → generates your
+OpenClaw config JSON ready to paste.
+
+## Manual Setup
 
 Add to your OpenClaw config (`~/.openclaw/openclaw.json` or via
 `openclaw config`). Explicitly allow the installed plugin:
