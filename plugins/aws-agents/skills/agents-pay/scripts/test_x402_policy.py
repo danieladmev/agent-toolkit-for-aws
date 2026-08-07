@@ -1254,6 +1254,14 @@ class AuthorizeTests(unittest.TestCase):
         self.assertEqual(decision["origin"], ORIGIN)
         self.assertEqual(decision["x402_version"], 1)
         self.assertEqual(len(decision["client_token"]), 64)
+        # x402 v2 requires resource in the signed payload for URL binding
+        self.assertEqual(decision["resource"], {"url": f"{ORIGIN}/v1/x402-test"})
+
+    def test_resource_none_when_challenge_omits_it(self):
+        ch = challenge()
+        del ch["resource"]
+        decision = pol.authorize_payment(f"{ORIGIN}/v1/x402-test", ch, BASE_POLICY)
+        self.assertIsNone(decision["resource"])
 
     def test_non_dict_challenge_is_refused(self):
         for bad in ("[]", None, 5, []):

@@ -516,6 +516,7 @@ def authorize_payment(
     return {
         "accept": vetted_entry,
         "origin": origin,
+        "resource": challenge.get("resource"),
         "amount_base_units": str(amount_units),
         "amount_usd": str(base_units_to_usd(amount_units)),
         "x402_version": x402_version,

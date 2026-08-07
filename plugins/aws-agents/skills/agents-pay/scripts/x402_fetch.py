@@ -415,9 +415,10 @@ def prepare_browser_payment(url: str, purchase_id: str | None = None) -> str:
         )
 
         # Only the vetted entry reaches the signer — same rule as x402_fetch.
-        vetted_challenge = json.dumps(
-            {"x402Version": decision["x402_version"], "accepts": [decision["accept"]]}
-        )
+        vetted = {"x402Version": decision["x402_version"], "accepts": [decision["accept"]]}
+        if decision.get("resource"):
+            vetted["resource"] = decision["resource"]
+        vetted_challenge = json.dumps(vetted)
         payment_header = manager.generate_payment_header(
             payment_instrument_id=instrument_id,
             payment_session_id=session_id,
@@ -592,9 +593,10 @@ def x402_fetch(url: str, purchase_id: str | None = None, method: str = "GET") ->
         # body, so the SDK could settle terms the gate never saw. The vetted
         # entry is reserialized into a single-entry challenge, and nothing else
         # from the publisher's response is passed through.
-        vetted_challenge = json.dumps(
-            {"x402Version": decision["x402_version"], "accepts": [decision["accept"]]}
-        )
+        vetted = {"x402Version": decision["x402_version"], "accepts": [decision["accept"]]}
+        if decision.get("resource"):
+            vetted["resource"] = decision["resource"]
+        vetted_challenge = json.dumps(vetted)
 
         # Settle and replay, retrying a TRANSIENT post-payment 402.
         #
